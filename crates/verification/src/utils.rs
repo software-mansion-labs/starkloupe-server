@@ -3,14 +3,34 @@ use anyhow::Result;
 use libc::{rlimit, setrlimit, RLIMIT_CPU};
 use std::fs;
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::{collections::HashMap, fs::File};
-use tracing::{error, info};
+use tracing::{error, info, warn};
 
+/// Writes the submitted source files under `dir_path`.
+///
+/// Files under `target/` are skipped: verification reads build artifacts from there, so a
+/// submitted `target/` could plant artifacts that Scarb never built. Paths that are absolute or
+/// contain `..` are rejected, as they would write outside `dir_path`.
 pub fn create_files_from_map(source_code: &HashMap<String, String>, dir_path: &Path) -> Result<()> {
     for (path, content) in source_code {
-        let mut full_path = dir_path.to_path_buf();
-        full_path.push(path);
+        let relative_path = Path::new(path);
+        if !relative_path
+            .components()
+            .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
+        {
+            return Err(anyhow::anyhow!("Invalid source file path: {}", path));
+        }
+        if relative_path
+            .components()
+            .find(|c| matches!(c, Component::Normal(_)))
+            .is_some_and(|c| c.as_os_str() == "target")
+        {
+            warn!("Skipping submitted build artifact: {}", path);
+            continue;
+        }
+
+        let full_path = dir_path.join(relative_path);
 
         if let Some(dir) = full_path.parent() {
             fs::create_dir_all(dir)?;
@@ -122,4 +142,50 @@ pub fn set_limits(cpu_limit: u64) -> std::io::Result<()> {
 
     #[cfg(target_os = "macos")]
     return set_limit_macos(cpu_limit);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write(files: &[(&str, &str)]) -> (PathBuf, Result<()>) {
+        let dir = std::env::temp_dir().join(format!("create-files-{}", uuid::Uuid::new_v4()));
+        let map = files
+            .iter()
+            .map(|(p, c)| (p.to_string(), c.to_string()))
+            .collect();
+        let result = create_files_from_map(&map, &dir);
+        (dir, result)
+    }
+
+    #[test]
+    fn skips_submitted_target_dir() {
+        let (dir, result) = write(&[
+            ("Scarb.toml", "[package]"),
+            ("src/lib.cairo", ""),
+            ("target/release/x.starknet_artifacts.json", "{}"),
+            ("./target/dev/y.json", "{}"),
+        ]);
+        result.unwrap();
+        assert!(dir.join("src/lib.cairo").exists());
+        assert!(!dir.join("target").exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn keeps_nested_target_dirs() {
+        let (dir, result) = write(&[("src/target/lib.cairo", "")]);
+        result.unwrap();
+        assert!(dir.join("src/target/lib.cairo").exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn rejects_paths_escaping_dir() {
+        for path in ["../evil", "src/../../evil", "/tmp/evil"] {
+            let (dir, result) = write(&[(path, "")]);
+            assert!(result.is_err(), "{path} should be rejected");
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
 }

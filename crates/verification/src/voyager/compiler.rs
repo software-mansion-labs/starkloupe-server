@@ -1,7 +1,12 @@
 use super::types::{CompilerVersion, VoyagerSourceResponse};
-use crate::artifacts::find_class_hash_by_contract_name;
+use crate::artifacts::{
+    find_class_hash_by_contract_name, find_contract_location_by_class_hash, ContractLocation,
+};
 use crate::manifest::Manifest;
-use crate::scarb::{build_with_scarb_for_profile, is_new_cairo_version_supported};
+use crate::scarb::{
+    build_timeout_within, build_with_scarb_for_profile, compilation_deadline,
+    is_new_cairo_version_supported,
+};
 use crate::utils::{
     create_files_from_map, move_failed_verification_to_failed_tmp, remove_walnut_debug_from_scarb,
 };
@@ -11,7 +16,7 @@ use scarb_dep_resolver::{is_dep_resolution_error, resolve_registry_deps};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tracing::{debug, error, info, warn};
 use uuid::Uuid;
 
@@ -68,6 +73,12 @@ pub struct Phase1Result {
     pub source_code: HashMap<String, String>,
     /// Contract name from Voyager (for multi-contract project selection)
     pub verified_name: String,
+    /// Where the contract that matched the on-chain hash is in the build artifacts, to tell
+    /// apart same-named contracts in Phase 2. None when no profile matched.
+    pub original_location: Option<ContractLocation>,
+    /// Deadline shared by all builds of this class (Phase 1 and Phase 2), so the whole
+    /// compilation fits in the request timeout. None when builds have no timeout.
+    pub deadline: Option<Instant>,
 }
 
 /// Phase 1: prepare source files and build non-inline profiles (release, dev) to find
@@ -75,10 +86,14 @@ pub struct Phase1Result {
 ///
 /// Returns `Phase1Result` which always succeeds even if no profile matched the on-chain hash
 /// (in that case `original_contract_class` is None). Errors only on preparation failure.
+///
+/// With `build_timeout` set, all builds of this class (Phase 1 and Phase 2) also share the
+/// deadline from `compilation_deadline`; with `None` neither limit applies.
 pub async fn compile_voyager_phase1(
     source_response: VoyagerSourceResponse,
     build_timeout: Option<Duration>,
 ) -> Result<Phase1Result> {
+    let deadline = compilation_deadline(build_timeout);
     let original_class_hash = source_response.class_hash.clone();
     let verified_name = source_response.verified_name.clone();
 
@@ -201,7 +216,7 @@ pub async fn compile_voyager_phase1(
                 &manifest,
                 &tmp_dir,
                 non_inline_profile,
-                build_timeout,
+                build_timeout_within(build_timeout, deadline),
             )
             .await
             {
@@ -275,12 +290,25 @@ pub async fn compile_voyager_phase1(
         break 'retry;
     }
 
-    if original_contract_class.is_none() {
-        warn!(
-            "Phase 1: no non-inline profile matched on-chain hash {} — function calls unavailable for simple trace",
-            original_class_hash
-        );
-    }
+    let original_location = match &original_profile {
+        Some(profile) => {
+            let tmp_dir = tmp_dir.clone();
+            let package_name = manifest.package_name.clone();
+            let profile = profile.clone();
+            let class_hash = original_class_hash.clone();
+            tokio::task::spawn_blocking(move || {
+                find_contract_location_by_class_hash(&tmp_dir, &package_name, &profile, &class_hash)
+            })
+            .await?
+        }
+        None => {
+            warn!(
+                "Phase 1: no non-inline profile matched on-chain hash {} — function calls unavailable for simple trace",
+                original_class_hash
+            );
+            None
+        }
+    };
 
     Ok(Phase1Result {
         original_class_hash,
@@ -292,6 +320,8 @@ pub async fn compile_voyager_phase1(
         tmp_dir,
         source_code,
         verified_name,
+        original_location,
+        deadline,
     })
 }
 
@@ -312,11 +342,11 @@ pub async fn compile_voyager_phase2(
         phase1.inline_profile, original_class_hash
     );
 
-    let compiled_classes = match build_with_scarb_for_profile(
+    let mut compiled_classes = match build_with_scarb_for_profile(
         &phase1.manifest,
         &tmp_dir,
         &phase1.inline_profile,
-        build_timeout,
+        build_timeout_within(build_timeout, phase1.deadline),
     )
     .await
     {
@@ -340,20 +370,41 @@ pub async fn compile_voyager_phase2(
         ));
     }
 
-    // Find the matching inline class (by verified_name for multi-contract, or use the only one)
-    let (inline_class_hash, contract_class) = if compiled_classes.len() == 1 {
+    let mut original_contract_class = phase1.original_contract_class;
+    let mut original_profile = phase1.original_profile;
+
+    // Find the matching inline class: an exact on-chain hash match first (the inline profile,
+    // skipped in Phase 1, may be the one the contract was deployed with), then the only class,
+    // then lookup by verified_name for multi-contract projects.
+    let (inline_class_hash, contract_class) = if let Some(matched) = compiled_classes
+        .iter()
+        .position(|(h, _)| h == &original_class_hash)
+        .map(|i| compiled_classes.swap_remove(i))
+    {
+        info!(
+            "Phase 2: '{}' profile matched on-chain hash {}",
+            phase1.inline_profile, original_class_hash
+        );
+        if original_contract_class.is_none() {
+            original_contract_class = Some(matched.1.clone());
+            original_profile = Some(phase1.inline_profile.clone());
+        }
+        matched
+    } else if compiled_classes.len() == 1 {
         compiled_classes.into_iter().next().unwrap()
     } else {
         let verified_name_clone = verified_name.clone();
         let tmp_dir_clone = tmp_dir.clone();
         let package_name = phase1.manifest.package_name.clone();
         let inline_profile_clone = phase1.inline_profile.clone();
+        let original_location = phase1.original_location.clone();
         let target_class_hash = tokio::task::spawn_blocking(move || {
             find_class_hash_by_contract_name(
                 &tmp_dir_clone,
                 &package_name,
                 &inline_profile_clone,
                 &verified_name_clone,
+                original_location.as_ref(),
             )
         })
         .await??;
@@ -397,12 +448,12 @@ pub async fn compile_voyager_phase2(
         original_class_hash,
         inline_class_hash,
         contract_class,
-        original_contract_class: phase1.original_contract_class,
+        original_contract_class,
         source_code: phase1.source_code,
         cairo_version: phase1.manifest.cairo_version,
         package_name: phase1.manifest.package_name,
         inline_profile: phase1.inline_profile,
-        original_profile: phase1.original_profile,
+        original_profile,
     })
 }
 
