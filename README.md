@@ -48,5 +48,4 @@ else in `.env.example` is optional — see the comments there.
 ```
 cargo run --bin server
 ```
-Rust version is specified in `rust-toolchain.toml` file.
 Server will listen on `localhost:3000`.
