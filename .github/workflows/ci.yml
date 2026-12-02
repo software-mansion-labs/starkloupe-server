@@ -34,7 +34,7 @@ jobs:
         run: cargo fmt --all --check
 
       - name: Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets
         env:
           # Make sure CI fails on all warnings, including Clippy and Cargo lints.
           CARGO_BUILD_WARNINGS: "deny"

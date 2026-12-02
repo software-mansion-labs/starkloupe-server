@@ -1,7 +1,5 @@
 pub mod abi;
 pub mod abi_processor;
-pub mod felt252_serde;
-pub mod felt252_vec_compression;
 pub mod utils;
 use anyhow::{anyhow, Context, Result};
 use blockifier::execution::syscalls::hint_processor::ENTRYPOINT_FAILED_ERROR;
@@ -245,7 +243,7 @@ pub fn is_valid_starknet_transaction_hash(tx_hash: &str) -> bool {
         .is_some_and(|value| value < *CAIRO_PRIME_BIGINT)
 }
 
-pub fn is_valid_transaction_hash_for_network(tx_hash: &str, network: &ENetwork) -> bool {
+fn is_valid_transaction_hash_for_network(tx_hash: &str, network: &ENetwork) -> bool {
     match network {
         ENetwork::Starknet => is_valid_starknet_transaction_hash(tx_hash),
         ENetwork::Ethereum => tx_hash.starts_with("0x") && tx_hash.len() <= 66,
@@ -434,14 +432,6 @@ pub fn bytes_to_text(bytes: [u8; 32]) -> Result<String, std::str::Utf8Error> {
     Ok(text)
 }
 
-pub fn felt_vec_to_hex_vec(felt_array: Vec<Felt>) -> Vec<String> {
-    let hex_representation = felt_array
-        .iter()
-        .map(|felt| felt.to_fixed_hex_string())
-        .collect::<Vec<String>>();
-    hex_representation
-}
-
 pub fn felts_to_string(felts: &[Felt]) -> String {
     //NOTE: The foundry push this string in case of execution revert, so we want to clean it from
     //response error messagr
@@ -502,22 +492,6 @@ pub fn felts_to_string(felts: &[Felt]) -> String {
     }
 
     result
-}
-
-pub fn get_contract_call_id(
-    parent_contract_call_id: Option<&str>,
-    contract_call_index: usize,
-) -> String {
-    match parent_contract_call_id {
-        Some(parent_contract_call_id) => {
-            format!("{}-{}", parent_contract_call_id, contract_call_index)
-        }
-        None => contract_call_index.to_string(),
-    }
-}
-
-pub fn get_internal_function_call_id(contract_call_id: &str, fp: usize) -> String {
-    format!("{}-fp-{}", contract_call_id, fp)
 }
 
 pub fn resource_bounds_mapping_to_valid_resource_bounds(
