@@ -21,7 +21,8 @@ use cairo_lang_sierra_type_size::ProgramRegistryInfo;
 use cairo_lang_starknet_classes::abi::{Event, EventField};
 use cairo_lang_starknet_classes::{abi::EventKind, compiler_version::VersionId};
 use cairo_lang_starknet_classes::{
-    casm_contract_class::ENTRY_POINT_COST, contract_class::ContractClass,
+    casm_contract_class::ENTRY_POINT_COST,
+    contract_class::{ContractClass, ExtractedSierraProgram},
 };
 use cairo_vm::vm::trace::trace_entry::RelocatedTraceEntry;
 use data_decoder::{event_decoder::decode_event_datas, DecodedValue, DecodedValueType};
@@ -33,7 +34,6 @@ use starknet_rust::core::types::Felt;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use tracing::error;
-use walnut_shared::felt252_serde::sierra_from_felt252s;
 use walnut_shared::utils::simplify_type_name;
 
 use crate::{
@@ -45,9 +45,13 @@ pub fn compile_sierra_contract_class(
     contract_class: &ContractClass,
     max_bytecode_size: usize,
 ) -> Result<(CairoProgram, VersionId, VersionId)> {
-    let (sierra_version, compiler_version, program) =
-        sierra_from_felt252s(&contract_class.sierra_program)
-            .map_err(|e| anyhow::anyhow!("Failed to parse Sierra program: {:?}", e))?;
+    let ExtractedSierraProgram {
+        program,
+        sierra_version,
+        compiler_version,
+    } = contract_class
+        .extract_sierra_program(false)
+        .map_err(|e| anyhow::anyhow!("Failed to parse Sierra program: {:?}", e))?;
 
     let entrypoint_function_indices = chain!(
         &contract_class.entry_points_by_type.constructor,

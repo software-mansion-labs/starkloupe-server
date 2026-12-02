@@ -1,4 +1,3 @@
-use blockifier::blockifier_versioned_constants::VersionedConstants;
 use blockifier::bouncer::BouncerConfig;
 use blockifier::context::TransactionContext;
 use blockifier::context::{BlockContext, ChainInfo, FeeTokenAddresses};
@@ -6,9 +5,10 @@ use blockifier::transaction::objects::{
     CommonAccountFields, CurrentTransactionInfo, DeprecatedTransactionInfo, TransactionInfo,
 };
 use num_traits::ToPrimitive;
+use runtime::starknet::constants::{versioned_constants, STARKNET_VERSION};
 use starknet_api::block::BlockNumber;
 use starknet_api::block::BlockTimestamp;
-use starknet_api::block::{BlockInfo, GasPriceVector, GasPrices, NonzeroGasPrice, StarknetVersion};
+use starknet_api::block::{BlockInfo, GasPriceVector, GasPrices, NonzeroGasPrice};
 use starknet_api::contract_address;
 use starknet_api::core::{ChainId, ContractAddress, EntryPointSelector, Nonce};
 use starknet_api::data_availability::DataAvailabilityMode;
@@ -295,9 +295,9 @@ pub async fn extract_block_txs_info(
 
     let block_info = BlockInfo {
         block_number: BlockNumber(block_txs.block_number),
-        // We always run with the latest versioned constants (see extract_transaction_contex),
+        // We always run with Foundry's pinned versioned constants (see extract_transaction_context),
         // so keep the block's starknet version consistent with that.
-        starknet_version: StarknetVersion::LATEST,
+        starknet_version: STARKNET_VERSION,
         sequencer_address: ContractAddress::try_from(block_txs.sequencer_address)
             .unwrap_or_default(),
         block_timestamp: BlockTimestamp(block_txs.timestamp),
@@ -392,7 +392,7 @@ pub fn extract_transaction_contex(
         block_context: Arc::new(BlockContext::new(
             block_info.clone(),
             chain_info,
-            VersionedConstants::get_versioned_constants(None),
+            versioned_constants().clone(),
             BouncerConfig::default(),
         )),
         tx_info: transaction_info,

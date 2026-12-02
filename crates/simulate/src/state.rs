@@ -14,11 +14,12 @@ use conversions::FromConv;
 use flate2::read::GzDecoder;
 use internal_tracing::external_class_cache::ExternalClassCache;
 use num_bigint::BigUint;
+use runtime::starknet::constants::STARKNET_VERSION;
 use runtime::starknet::context::SerializableGasPrices;
 use sqlx::Pool;
 use sqlx::Postgres;
 use starknet_api::block::BlockInfo;
-use starknet_api::block::{BlockNumber, BlockTimestamp, StarknetVersion};
+use starknet_api::block::{BlockNumber, BlockTimestamp};
 use starknet_api::contract_class::{EntryPointType, SierraVersion};
 use starknet_api::core::{ClassHash, CompiledClassHash, ContractAddress, Nonce};
 use starknet_api::deprecated_contract_class::{
@@ -585,7 +586,7 @@ impl BlockInfoReader for ForkStateReader {
             Ok(MaybePreConfirmedBlockWithTxHashes::Block(block)) => {
                 let block_info = BlockInfo {
                     block_number: BlockNumber(block.block_number),
-                    starknet_version: StarknetVersion::LATEST,
+                    starknet_version: STARKNET_VERSION,
                     sequencer_address: ContractAddress::try_from(block.sequencer_address)
                         .unwrap_or_default(),
                     block_timestamp: BlockTimestamp(block.timestamp),
