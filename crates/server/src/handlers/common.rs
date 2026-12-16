@@ -12,7 +12,9 @@ use tracing::error;
 use walnut_shared::create_rpc_client_from_url;
 
 /// Default timeout for blocking simulation tasks (15 minutes).
-const TASK_TIMEOUT_SECS: u64 = 900;
+/// Below the load balancer's 600s timeout, so a slow request gets this server's own error
+/// rather than a bare 502. Voyager compilations stop earlier still (VOYAGER_COMPILATION_TIMEOUT_SECS).
+const TASK_TIMEOUT_SECS: u64 = 590;
 
 /// Resolve block number to a concrete value. If `args.block_number` is `None` (i.e. "Latest"),
 /// queries the RPC endpoint for the current block number.

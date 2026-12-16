@@ -12,17 +12,41 @@ use futures::FutureExt;
 use itertools::Itertools;
 use sqlx::{Pool, Postgres};
 use std::collections::{HashMap, HashSet};
+use std::time::Instant;
 use tracing::{debug, error, info, warn};
 use verification::{
     db::fetch_verified_classes_with_inlining_classes,
     s3::{classes_bucket_name, key_for_class_hash},
-    scarb::{default_build_timeout, is_build_timeout_error},
+    scarb::{compilation_deadline, default_build_timeout, is_build_timeout_error},
     voyager::{
         cleanup_tmp_dir, compile_voyager_phase1, compile_voyager_phase2, compile_voyager_source,
         CompiledExternalClass, VoyagerClient,
     },
     CodeLocation, SierraStatementToCairoDebugInfo, VerifiedClassData,
 };
+
+/// Waits for the in-flight compilation of `class_hash` to finish, but no longer than `deadline`.
+/// The compilation itself keeps running; this request just goes on without its data.
+async fn wait_for_pending_until(
+    cache: &ExternalClassCache,
+    class_hash: &str,
+    deadline: Option<Instant>,
+) {
+    let Some(deadline) = deadline else {
+        cache.wait_for_pending(class_hash).await;
+        return;
+    };
+    let deadline = tokio::time::Instant::from_std(deadline);
+    if tokio::time::timeout_at(deadline, cache.wait_for_pending(class_hash))
+        .await
+        .is_err()
+    {
+        warn!(
+            "Compilation deadline passed while waiting for {} — continuing without its debugger data",
+            class_hash
+        );
+    }
+}
 
 fn timeout_suffix(is_timeout: bool) -> &'static str {
     if is_timeout {
@@ -109,6 +133,8 @@ pub async fn fetch_classes_data(
 /// * `classes` - List of class hashes to fetch
 /// * `external_cache` - Optional cache for externally compiled classes
 /// * `voyager_client` - Optional Voyager API client for fetching unverified classes
+/// * `compilation_deadline` - When the request must stop waiting for Voyager compilations, shared
+///   by all classes (see `verification::scarb::compilation_deadline`)
 pub async fn fetch_classes_debugger_data_with_external(
     db_pool: &Pool<Postgres>,
     s3_client: &aws_sdk_s3::Client,
@@ -116,6 +142,7 @@ pub async fn fetch_classes_debugger_data_with_external(
     external_cache: Option<&ExternalClassCache>,
     voyager_client: Option<&VoyagerClient>,
     background_retry: Option<&BackgroundRetryService>,
+    compilation_deadline: Option<Instant>,
 ) -> HashMap<String, ClassDebuggerDataWithContractClass> {
     let mut classes_debugger_data: HashMap<String, ClassDebuggerDataWithContractClass> =
         HashMap::new();
@@ -292,7 +319,8 @@ pub async fn fetch_classes_debugger_data_with_external(
                                     "Phase 2 in progress for {}, waiting for inline data",
                                     class_hash
                                 );
-                                cache.wait_for_pending(&class_hash).await;
+                                wait_for_pending_until(cache, &class_hash, compilation_deadline)
+                                    .await;
 
                                 if let Some(cached) = cache.get(&class_hash).await {
                                     if let Some(data) = &cached.data {
@@ -331,7 +359,7 @@ pub async fn fetch_classes_debugger_data_with_external(
                             "Compilation in progress for {}, waiting for full completion",
                             class_hash
                         );
-                        cache.wait_for_pending(&class_hash).await;
+                        wait_for_pending_until(cache, &class_hash, compilation_deadline).await;
 
                         if let Some(cached) = cache.get(&class_hash).await {
                             if let Some(data) = &cached.data {
@@ -363,7 +391,13 @@ pub async fn fetch_classes_debugger_data_with_external(
                     };
 
                     let source_for_retry = source_response.clone();
-                    match compile_voyager_source(source_response, default_build_timeout()).await {
+                    match compile_voyager_source(
+                        source_response,
+                        default_build_timeout(),
+                        compilation_deadline,
+                    )
+                    .await
+                    {
                         Ok(compiled) => {
                             // Persist to S3 + DB so future requests skip the Voyager
                             // refetch + recompile after restart or cache TTL.
@@ -534,43 +568,40 @@ pub async fn check_voyager_verified_classes(
                             let build_timeout = default_build_timeout();
                             tokio::spawn(async move {
                                 // Phase 1: non-inline build (release / dev)
-                                let phase1 =
-                                    match compile_voyager_phase1(source_response, build_timeout)
-                                        .await
-                                    {
-                                        Ok(p) => p,
-                                        Err(e) => {
-                                            let is_timeout = is_build_timeout_error(&e);
-                                            warn!(
-                                                "Phase 1 failed for {}: {:?}{}",
-                                                class_hash_clone,
-                                                e,
-                                                timeout_suffix(is_timeout)
-                                            );
-                                            cache.mark_failed(&class_hash_clone).await;
-                                            if is_timeout {
-                                                if let Some(ref retry_svc) = retry_opt {
-                                                    retry_svc.enqueue_retry(
-                                                        class_hash_clone.clone(),
-                                                        source_for_retry,
-                                                    );
-                                                }
+                                let phase1 = match compile_voyager_phase1(
+                                    source_response,
+                                    build_timeout,
+                                    compilation_deadline(build_timeout),
+                                )
+                                .await
+                                {
+                                    Ok(p) => p,
+                                    Err(e) => {
+                                        let is_timeout = is_build_timeout_error(&e);
+                                        warn!(
+                                            "Phase 1 failed for {}: {:?}{}",
+                                            class_hash_clone,
+                                            e,
+                                            timeout_suffix(is_timeout)
+                                        );
+                                        cache.mark_failed(&class_hash_clone).await;
+                                        if is_timeout {
+                                            if let Some(ref retry_svc) = retry_opt {
+                                                retry_svc.enqueue_retry(
+                                                    class_hash_clone.clone(),
+                                                    source_for_retry,
+                                                );
                                             }
-                                            cache
-                                                .signal_phase1_ready(
-                                                    &class_hash_clone,
-                                                    phase1_notifier,
-                                                )
-                                                .await;
-                                            cache
-                                                .finish_compilation(
-                                                    &class_hash_clone,
-                                                    phase2_notifier,
-                                                )
-                                                .await;
-                                            return;
                                         }
-                                    };
+                                        cache
+                                            .signal_phase1_ready(&class_hash_clone, phase1_notifier)
+                                            .await;
+                                        cache
+                                            .finish_compilation(&class_hash_clone, phase2_notifier)
+                                            .await;
+                                        return;
+                                    }
+                                };
 
                                 let original_class_hash = phase1.original_class_hash.clone();
 

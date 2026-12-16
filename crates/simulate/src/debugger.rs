@@ -30,6 +30,7 @@ use starknet_api::block::BlockInfo;
 use starknet_api::execution_resources::GasAmount;
 use starknet_rust::core::types::Felt;
 use starknet_rust::providers::Provider;
+use verification::scarb::{compilation_deadline, default_build_timeout};
 use verification::voyager::VoyagerClient;
 use walnut_shared::create_rpc_client_from_url;
 
@@ -41,6 +42,10 @@ async fn simulate_to_get_debug_info(
     voyager_client: Option<&VoyagerClient>,
     background_retry: Option<&BackgroundRetryService>,
 ) -> Result<DebuggerInfo, TransactionSimulationError> {
+    // One budget for every Voyager compilation this request waits on, counted from its start
+    // so the whole request stays below the load balancer timeout.
+    let compilation_deadline = compilation_deadline(default_build_timeout());
+
     let provider_client = create_rpc_client_from_url(args.rpc_url.clone());
     let block_number = if let Some(bn) = args.block_number {
         bn.0
@@ -103,6 +108,7 @@ async fn simulate_to_get_debug_info(
         external_cache,
         voyager_client,
         background_retry,
+        compilation_deadline,
     )
     .await;
 
