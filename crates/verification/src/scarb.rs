@@ -71,12 +71,14 @@ pub fn default_build_timeout() -> Option<Duration> {
     Some(Duration::from_secs(secs))
 }
 
-/// Overall time budget for compiling one Voyager class (every build, across both phases), read
-/// from `VOYAGER_COMPILATION_TIMEOUT_SECS` (default 540s).
+/// Overall time budget for Voyager compilations, read from `VOYAGER_COMPILATION_TIMEOUT_SECS`
+/// (default 540s).
 ///
-/// A debug-transaction request waits for the whole compilation, and the load balancer cuts it
-/// off after 600s. Per-build timeouts alone don't bound that: a compilation runs up to three
-/// builds (release, dev, inline). Keep this below the load balancer timeout.
+/// A debug-transaction request waits for every Voyager class it needs to compile, and the load
+/// balancer cuts it off after 600s. Per-build timeouts alone don't bound that: one class runs up
+/// to three builds (release, dev, inline), and a request may compile several classes in turn.
+/// So the request takes one deadline when it starts and all of its compilations share it. Keep
+/// this below the load balancer timeout, leaving room for the work around the compilations.
 fn compilation_budget() -> Duration {
     let secs: u64 = std::env::var("VOYAGER_COMPILATION_TIMEOUT_SECS")
         .ok()
@@ -85,7 +87,8 @@ fn compilation_budget() -> Duration {
     Duration::from_secs(secs)
 }
 
-/// Deadline for all builds of one compilation, starting now. None when `build_timeout` is None
+/// Deadline for all builds that share a compilation budget, starting now: every compilation of
+/// one request, or one background pre-compilation. None when `build_timeout` is None
 /// (background retries), which run without any deadline.
 pub fn compilation_deadline(build_timeout: Option<Duration>) -> Option<Instant> {
     build_timeout.map(|_| Instant::now() + compilation_budget())

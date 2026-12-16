@@ -84,7 +84,7 @@ impl BackgroundRetryService {
             info!("Background retry starting compilation for {}", class_hash);
 
             // No tokio timeout — only the OS CPU limit (BUILD_CPU_LIMIT) bounds the build.
-            match compile_voyager_source(source_response, None).await {
+            match compile_voyager_source(source_response, None, None).await {
                 Ok(compiled) => {
                     info!(
                         "Background retry compilation succeeded for {} (inline_hash={})",

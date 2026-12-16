@@ -4,8 +4,7 @@ use crate::artifacts::{
 };
 use crate::manifest::Manifest;
 use crate::scarb::{
-    build_timeout_within, build_with_scarb_for_profile, compilation_deadline,
-    is_new_cairo_version_supported,
+    build_timeout_within, build_with_scarb_for_profile, is_new_cairo_version_supported,
 };
 use crate::utils::{
     create_files_from_map, move_failed_verification_to_failed_tmp, remove_walnut_debug_from_scarb,
@@ -87,13 +86,13 @@ pub struct Phase1Result {
 /// Returns `Phase1Result` which always succeeds even if no profile matched the on-chain hash
 /// (in that case `original_contract_class` is None). Errors only on preparation failure.
 ///
-/// With `build_timeout` set, all builds of this class (Phase 1 and Phase 2) also share the
-/// deadline from `compilation_deadline`; with `None` neither limit applies.
+/// Every build (Phase 1 and Phase 2) is limited by `build_timeout` and must also finish by
+/// `deadline` (see `crate::scarb::compilation_deadline`); `None` lifts the respective limit.
 pub async fn compile_voyager_phase1(
     source_response: VoyagerSourceResponse,
     build_timeout: Option<Duration>,
+    deadline: Option<Instant>,
 ) -> Result<Phase1Result> {
-    let deadline = compilation_deadline(build_timeout);
     let original_class_hash = source_response.class_hash.clone();
     let verified_name = source_response.verified_name.clone();
 
@@ -463,8 +462,9 @@ pub async fn compile_voyager_phase2(
 pub async fn compile_voyager_source(
     source_response: VoyagerSourceResponse,
     build_timeout: Option<Duration>,
+    deadline: Option<Instant>,
 ) -> Result<CompiledExternalClass> {
-    let phase1 = compile_voyager_phase1(source_response, build_timeout).await?;
+    let phase1 = compile_voyager_phase1(source_response, build_timeout, deadline).await?;
 
     if let Some((inline_class_hash, contract_class)) = phase1.inline_already_built.clone() {
         // Matching profile already had inline strategy — no Phase 2 needed
